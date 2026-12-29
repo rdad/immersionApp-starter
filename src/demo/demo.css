@@ -1,0 +1,24 @@
+html,
+body {
+  margin: 0;
+  background: #fefdff;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+}
+
+.corner {
+  position: absolute;
+  color: #0d0d0f;
+  font: 600 11px/1 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.top { top: calc(16px + env(safe-area-inset-top)); }
+.bottom { bottom: calc(16px + env(safe-area-inset-bottom)); }
+.left { left: 16px; }
+.right { right: 16px; }

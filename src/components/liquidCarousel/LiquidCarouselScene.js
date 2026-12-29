@@ -1,0 +1,256 @@
+import * as THREE from 'three';
+import { cardFragment, cardVertex, glassFragment, glassVertex } from './shaders';
+
+// Proportions relevées sur la vidéo de référence, relatives à la hauteur.
+const CARD_HEIGHT = 0.355;
+const CARD_RATIO = 0.745;
+const PITCH = 0.402;
+const SPRING = 4.5;
+const MIN_SLOTS = 5;
+
+const DEFAULTS = {
+  background: '#fefdff',
+  autoplay: 2000, // ms entre deux cartes, 0 pour désactiver
+  zone: 0.42,
+  strength: 0.38,
+  flare: 0.24,
+  dispersion: 0.8,
+};
+
+const mod = (a, n) => ((a % n) + n) % n;
+
+/**
+ * Carrousel vertical infini, vu à travers des bords en verre liquide.
+ * `sources` : URL d'images ou canvas.
+ */
+export default class LiquidCarouselScene {
+  constructor(container, sources, options = {}) {
+    this.container = container;
+    this.options = { ...DEFAULTS, ...options };
+    this.position = 0;
+    this.velocity = 0;
+    this.target = 0;
+    this.idle = 0;
+    this.lastTime = 0;
+    this.lastWheel = 0;
+    this.drag = null;
+    this.dirty = true;
+    this.disposed = false;
+    this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    // Tout reste en sRGB de bout en bout : pas de conversion ni de tone mapping.
+    this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.canvas = this.renderer.domElement;
+    this.canvas.style.cssText = 'display:block;width:100%;height:100%';
+    container.appendChild(this.canvas);
+
+    this.renderTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color().setStyle(
+      this.options.background,
+      THREE.LinearSRGBColorSpace, // garde la valeur telle quelle
+    );
+
+    this.geometry = new THREE.PlaneGeometry(1, 1);
+    this.textures = sources.map((source) => this.#loadTexture(source));
+    this.cards = this.#createCards();
+
+    this.glass = new THREE.ShaderMaterial({
+      vertexShader: glassVertex,
+      fragmentShader: glassFragment,
+      depthTest: false,
+      uniforms: {
+        uScene: { value: this.renderTarget.texture },
+        uZone: { value: this.options.zone },
+        uStrength: { value: this.options.strength },
+        uFlare: { value: this.options.flare },
+        uDispersion: { value: this.options.dispersion },
+      },
+    });
+    this.screenGeometry = new THREE.PlaneGeometry(2, 2);
+    const screen = new THREE.Mesh(this.screenGeometry, this.glass);
+    screen.frustumCulled = false;
+    this.screenScene = new THREE.Scene().add(screen);
+
+    this.resizeObserver = new ResizeObserver(() => this.#resize());
+    this.resizeObserver.observe(container);
+    this.#resize();
+    this.#listen();
+    this.renderer.setAnimationLoop((time) => this.#tick(time));
+  }
+
+  /** Avance (ou recule) de `step` cartes. */
+  go(step) {
+    this.target = Math.round(this.target) + step;
+    this.idle = 0;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.renderer.setAnimationLoop(null);
+    this.resizeObserver.disconnect();
+    this.listeners.abort();
+    this.cards.forEach((card) => card.material.dispose());
+    this.textures.forEach(({ texture }) => texture.dispose());
+    this.geometry.dispose();
+    this.screenGeometry.dispose();
+    this.glass.dispose();
+    this.renderTarget.dispose();
+    this.renderer.dispose();
+    this.canvas.remove();
+  }
+
+  #loadTexture(source) {
+    const entry = { texture: null, aspect: { value: 1 } };
+    if (typeof source === 'string') {
+      entry.texture = new THREE.TextureLoader().load(source, ({ image }) => {
+        if (this.disposed) return;
+        entry.aspect.value = image.width / image.height;
+        this.dirty = true;
+      });
+    } else {
+      entry.texture = new THREE.CanvasTexture(source);
+      entry.aspect.value = source.width / source.height;
+    }
+    entry.texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    return entry;
+  }
+
+  #createCards() {
+    if (!this.textures.length) return [];
+    // Répète la liste si elle est trop courte pour boucler sans trou.
+    const slots = this.textures.length * Math.ceil(MIN_SLOTS / this.textures.length);
+    return Array.from({ length: slots }, (_, i) => {
+      const { texture, aspect } = this.textures[i % this.textures.length];
+      const material = new THREE.ShaderMaterial({
+        vertexShader: cardVertex,
+        fragmentShader: cardFragment,
+        transparent: true,
+        depthTest: false,
+        uniforms: {
+          uMap: { value: texture },
+          uMapAspect: aspect,
+          uSize: { value: new THREE.Vector2(1, 1) },
+        },
+      });
+      const card = new THREE.Mesh(this.geometry, material);
+      this.scene.add(card);
+      return card;
+    });
+  }
+
+  #resize() {
+    const { clientWidth: width, clientHeight: height } = this.container;
+    if (!width || !height) return;
+    this.height = height;
+    this.renderer.setSize(width, height, false);
+    const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.renderTarget.setSize(buffer.x, buffer.y);
+
+    Object.assign(this.camera, {
+      left: -width / 2, right: width / 2, top: height / 2, bottom: -height / 2,
+    });
+    this.camera.updateProjectionMatrix();
+
+    const cardHeight = height * CARD_HEIGHT;
+    const cardWidth = Math.min(cardHeight * CARD_RATIO, width * 0.7);
+    const ratio = this.renderer.getPixelRatio();
+    this.cards.forEach((card) => {
+      card.scale.set(cardWidth, cardHeight, 1);
+      card.material.uniforms.uSize.value.set(cardWidth * ratio, cardHeight * ratio);
+    });
+    this.dirty = true;
+    // Redessine tout de suite : changer la taille du canvas l'efface.
+    this.#render();
+  }
+
+  #listen() {
+    this.listeners = new AbortController();
+    const { signal } = this.listeners;
+    const el = this.container;
+
+    el.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      const now = performance.now();
+      // Un geste = une carte, sans que l'inertie du trackpad en enchaîne dix.
+      if (Math.abs(event.deltaY) < 4 || now - this.lastWheel < 450) return;
+      this.lastWheel = now;
+      this.go(Math.sign(event.deltaY));
+    }, { signal, passive: false });
+
+    el.addEventListener('keydown', (event) => {
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      this.go(step);
+    }, { signal });
+
+    el.addEventListener('pointerdown', (event) => {
+      if (this.drag || event.button !== 0) return;
+      this.drag = { id: event.pointerId, y: event.clientY, from: this.position, speed: 0, time: event.timeStamp, last: event.clientY };
+      el.setPointerCapture(event.pointerId);
+    }, { signal });
+
+    el.addEventListener('pointermove', (event) => {
+      const { drag } = this;
+      if (drag?.id !== event.pointerId) return;
+      const pitch = this.height * PITCH;
+      const dt = Math.max(event.timeStamp - drag.time, 1);
+      drag.speed = (drag.last - event.clientY) / pitch / dt;
+      drag.time = event.timeStamp;
+      drag.last = event.clientY;
+      this.target = drag.from + (drag.y - event.clientY) / pitch;
+    }, { signal });
+
+    const release = (event) => {
+      const { drag } = this;
+      if (drag?.id !== event.pointerId) return;
+      this.drag = null;
+      this.idle = 0;
+      const flick = event.timeStamp - drag.time < 80 ? drag.speed * 180 : 0;
+      this.target = Math.round(this.target + THREE.MathUtils.clamp(flick, -1, 1));
+    };
+    el.addEventListener('pointerup', release, { signal });
+    el.addEventListener('pointercancel', release, { signal });
+  }
+
+  #tick(time) {
+    const dt = Math.min((time - this.lastTime) / 1000, 0.05);
+    this.lastTime = time;
+
+    const { autoplay } = this.options;
+    if (autoplay && !this.drag && !this.reducedMotion.matches) {
+      this.idle += dt * 1000;
+      if (this.idle >= autoplay) this.go(1);
+    }
+
+    // Ressort à amortissement critique (solution exacte, stable à tout framerate).
+    const omega = this.drag ? SPRING * 5 : SPRING;
+    const offset = this.position - this.target;
+    const k = this.velocity + omega * offset;
+    const decay = Math.exp(-omega * dt);
+    const next = this.target + (offset + k * dt) * decay;
+    this.velocity = (this.velocity - omega * k * dt) * decay;
+
+    if (Math.abs(next - this.position) > 1e-6) this.dirty = true;
+    this.position = next;
+    this.#render();
+  }
+
+  #render() {
+    if (!this.dirty || !this.height) return;
+    this.dirty = false;
+    const count = this.cards.length;
+    this.cards.forEach((card, i) => {
+      const slot = mod(i - this.position + count / 2, count) - count / 2;
+      card.position.y = -slot * this.height * PITCH;
+      card.visible = Math.abs(slot) < 2;
+    });
+    this.renderer.setRenderTarget(this.renderTarget);
+    this.renderer.render(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.screenScene, this.camera);
+  }
+}
