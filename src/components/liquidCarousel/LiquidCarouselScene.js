@@ -5,12 +5,15 @@ import { cardFragment, cardVertex, glassFragment, glassVertex } from './shaders'
 const CARD_HEIGHT = 0.355;
 const CARD_RATIO = 0.745;
 const PITCH = 0.402;
-const SPRING = 4.5;
+const SPRING = 4.5; // recentrage
+const SPRING_WHEEL = 14; // suit la molette en lissant les crans
+const SPRING_DRAG = 24; // colle au doigt
+const WHEEL_END = 140; // ms sans événement : le scroll est relâché
+const SNAP_THRESHOLD = 0.12; // au-delà, un petit scroll change de carte
 const MIN_SLOTS = 5;
 
 const DEFAULTS = {
   background: '#fefdff',
-  autoplay: 2000, // ms entre deux cartes, 0 pour désactiver
   zone: 0.42,
   strength: 0.38,
   flare: 0.24,
@@ -30,13 +33,11 @@ export default class LiquidCarouselScene {
     this.position = 0;
     this.velocity = 0;
     this.target = 0;
-    this.idle = 0;
     this.lastTime = 0;
-    this.lastWheel = 0;
+    this.wheel = null;
     this.drag = null;
     this.dirty = true;
     this.disposed = false;
-    this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     // Tout reste en sRGB de bout en bout : pas de conversion ni de tone mapping.
     this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
@@ -83,12 +84,13 @@ export default class LiquidCarouselScene {
 
   /** Avance (ou recule) de `step` cartes. */
   go(step) {
+    this.#endWheel();
     this.target = Math.round(this.target) + step;
-    this.idle = 0;
   }
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this.wheel?.timer);
     this.renderer.setAnimationLoop(null);
     this.resizeObserver.disconnect();
     this.listeners.abort();
@@ -172,12 +174,14 @@ export default class LiquidCarouselScene {
     const el = this.container;
 
     el.addEventListener('wheel', (event) => {
+      if (event.ctrlKey) return; // zoom
       event.preventDefault();
-      const now = performance.now();
-      // Un geste = une carte, sans que l'inertie du trackpad en enchaîne dix.
-      if (Math.abs(event.deltaY) < 4 || now - this.lastWheel < 450) return;
-      this.lastWheel = now;
-      this.go(Math.sign(event.deltaY));
+      if (this.drag || !event.deltaY) return;
+      const unit = [1, 16, this.height][event.deltaMode];
+      this.wheel ??= { from: Math.round(this.target) };
+      this.target += (event.deltaY * unit) / (this.height * PITCH);
+      clearTimeout(this.wheel.timer);
+      this.wheel.timer = setTimeout(() => this.#endWheel(), WHEEL_END);
     }, { signal, passive: false });
 
     el.addEventListener('keydown', (event) => {
@@ -189,6 +193,9 @@ export default class LiquidCarouselScene {
 
     el.addEventListener('pointerdown', (event) => {
       if (this.drag || event.button !== 0) return;
+      clearTimeout(this.wheel?.timer);
+      this.wheel = null;
+      this.target = this.position;
       this.drag = { id: event.pointerId, y: event.clientY, from: this.position, speed: 0, time: event.timeStamp, last: event.clientY };
       el.setPointerCapture(event.pointerId);
     }, { signal });
@@ -208,7 +215,6 @@ export default class LiquidCarouselScene {
       const { drag } = this;
       if (drag?.id !== event.pointerId) return;
       this.drag = null;
-      this.idle = 0;
       const flick = event.timeStamp - drag.time < 80 ? drag.speed * 180 : 0;
       this.target = Math.round(this.target + THREE.MathUtils.clamp(flick, -1, 1));
     };
@@ -216,18 +222,26 @@ export default class LiquidCarouselScene {
     el.addEventListener('pointercancel', release, { signal });
   }
 
+  // Fin du scroll : la capsule la plus proche se centre. Un cran de molette
+  // seul ne couvre pas une demi-carte, il doit pourtant faire avancer.
+  #endWheel() {
+    if (!this.wheel) return;
+    const { from, timer } = this.wheel;
+    clearTimeout(timer);
+    this.wheel = null;
+    const moved = this.target - from;
+    const steps = Math.abs(moved) < SNAP_THRESHOLD ? 0 : Math.max(1, Math.round(Math.abs(moved)));
+    this.target = from + Math.sign(moved) * steps;
+  }
+
   #tick(time) {
     const dt = Math.min((time - this.lastTime) / 1000, 0.05);
     this.lastTime = time;
 
-    const { autoplay } = this.options;
-    if (autoplay && !this.drag && !this.reducedMotion.matches) {
-      this.idle += dt * 1000;
-      if (this.idle >= autoplay) this.go(1);
-    }
-
     // Ressort à amortissement critique (solution exacte, stable à tout framerate).
-    const omega = this.drag ? SPRING * 5 : SPRING;
+    let omega = SPRING;
+    if (this.drag) omega = SPRING_DRAG;
+    else if (this.wheel) omega = SPRING_WHEEL;
     const offset = this.position - this.target;
     const k = this.velocity + omega * offset;
     const decay = Math.exp(-omega * dt);
