@@ -3,7 +3,7 @@ import { cardFragment, cardVertex, glassFragment, glassVertex } from './shaders'
 
 // Proportions relevées sur la vidéo de référence, relatives à la hauteur.
 const CARD_HEIGHT = 0.355;
-const PITCH = 0.402;
+export const PITCH = 0.402;
 const SPRING = 4.5; // recentrage
 const SPRING_WHEEL = 14; // suit la molette en lissant les crans
 const SPRING_DRAG = 24; // colle au doigt
@@ -21,7 +21,17 @@ const DEFAULTS = {
   dispersion: 0.8,
 };
 
+const TAP_DISTANCE = 6; // px : en deçà, un appui est un clic
+
 const mod = (a, n) => ((a % n) + n) % n;
+
+/** Ressort à amortissement critique (solution exacte, stable à tout framerate). */
+export function spring(value, velocity, target, omega, dt) {
+  const offset = value - target;
+  const k = velocity + omega * offset;
+  const decay = Math.exp(-omega * dt);
+  return [target + (offset + k * dt) * decay, (velocity - omega * k * dt) * decay];
+}
 
 /**
  * Carrousel vertical infini, vu à travers des bords en verre liquide.
@@ -39,6 +49,7 @@ export default class LiquidCarouselScene {
     this.drag = null;
     this.dirty = true;
     this.disposed = false;
+    this.locked = false; // le défilement ignore les gestes
 
     // Tout reste en sRGB de bout en bout : pas de conversion ni de tone mapping.
     this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
@@ -69,6 +80,7 @@ export default class LiquidCarouselScene {
         uStrength: { value: this.options.strength },
         uFlare: { value: this.options.flare },
         uDispersion: { value: this.options.dispersion },
+        uAmount: { value: new THREE.Vector2(1, 1) },
       },
     });
     this.screenGeometry = new THREE.PlaneGeometry(2, 2);
@@ -85,8 +97,34 @@ export default class LiquidCarouselScene {
 
   /** Avance (ou recule) de `step` cartes. */
   go(step) {
+    if (this.locked) return;
     this.#endWheel();
     this.target = Math.round(this.target) + step;
+  }
+
+  // Points d'extension, sans effet ici.
+  layout() {}
+  onTap() {}
+  update() {}
+
+  /** Position d'une carte par rapport au centre, en nombre de cartes. */
+  slotOf(index) {
+    const count = this.cards.length;
+    return mod(index - this.position + count / 2, count) - count / 2;
+  }
+
+  placeCards() {
+    this.cards.forEach((card, i) => {
+      const slot = this.slotOf(i);
+      card.position.y = -slot * this.height * PITCH;
+      card.visible = Math.abs(slot) < 2 && this.textures[i % this.textures.length].ready;
+    });
+  }
+
+  setCardSize(card, width, height) {
+    const ratio = this.renderer.getPixelRatio();
+    card.scale.set(width, height, 1);
+    card.material.uniforms.uSize.value.set(width * ratio, height * ratio);
   }
 
   dispose() {
@@ -150,6 +188,7 @@ export default class LiquidCarouselScene {
   #resize() {
     const { clientWidth: width, clientHeight: height } = this.container;
     if (!width || !height) return;
+    this.width = width;
     this.height = height;
     this.renderer.setSize(width, height, false);
     const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -161,16 +200,12 @@ export default class LiquidCarouselScene {
     this.camera.updateProjectionMatrix();
 
     const { ratio: cardRatio } = this.options;
-    const cardHeight = Math.min(height * CARD_HEIGHT, (width * 0.8) / cardRatio);
-    const cardWidth = cardHeight * cardRatio;
-    const ratio = this.renderer.getPixelRatio();
-    this.cards.forEach((card) => {
-      card.scale.set(cardWidth, cardHeight, 1);
-      card.material.uniforms.uSize.value.set(cardWidth * ratio, cardHeight * ratio);
-    });
+    this.cardHeight = Math.min(height * CARD_HEIGHT, (width * 0.8) / cardRatio);
+    this.cards.forEach((card) => this.setCardSize(card, this.cardHeight * cardRatio, this.cardHeight));
+    this.layout();
     this.dirty = true;
     // Redessine tout de suite : changer la taille du canvas l'efface.
-    this.#render();
+    this.render();
   }
 
   #listen() {
@@ -181,7 +216,7 @@ export default class LiquidCarouselScene {
     el.addEventListener('wheel', (event) => {
       if (event.ctrlKey) return; // zoom
       event.preventDefault();
-      if (this.drag || !event.deltaY) return;
+      if (this.locked || this.drag || !event.deltaY) return;
       const unit = [1, 16, this.height][event.deltaMode];
       this.wheel ??= { from: Math.round(this.target) };
       this.target += (event.deltaY * unit) / (this.height * PITCH);
@@ -198,16 +233,20 @@ export default class LiquidCarouselScene {
 
     el.addEventListener('pointerdown', (event) => {
       if (this.drag || event.button !== 0) return;
-      clearTimeout(this.wheel?.timer);
-      this.wheel = null;
-      this.target = this.position;
-      this.drag = { id: event.pointerId, y: event.clientY, from: this.position, speed: 0, time: event.timeStamp, last: event.clientY };
+      if (!this.locked) {
+        clearTimeout(this.wheel?.timer);
+        this.wheel = null;
+        this.target = this.position;
+      }
+      this.drag = { id: event.pointerId, tap: true, x: event.clientX, y: event.clientY, from: this.position, speed: 0, time: event.timeStamp, last: event.clientY };
       el.setPointerCapture(event.pointerId);
     }, { signal });
 
     el.addEventListener('pointermove', (event) => {
       const { drag } = this;
       if (drag?.id !== event.pointerId) return;
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > TAP_DISTANCE) drag.tap = false;
+      if (this.locked) return;
       const pitch = this.height * PITCH;
       const dt = Math.max(event.timeStamp - drag.time, 1);
       drag.speed = (drag.last - event.clientY) / pitch / dt;
@@ -220,8 +259,11 @@ export default class LiquidCarouselScene {
       const { drag } = this;
       if (drag?.id !== event.pointerId) return;
       this.drag = null;
-      const flick = event.timeStamp - drag.time < 80 ? drag.speed * 180 : 0;
-      this.target = Math.round(this.target + THREE.MathUtils.clamp(flick, -1, 1));
+      if (!this.locked) {
+        const flick = event.timeStamp - drag.time < 80 ? drag.speed * 180 : 0;
+        this.target = Math.round(this.target + THREE.MathUtils.clamp(flick, -1, 1));
+      }
+      if (drag.tap && event.type === 'pointerup') this.onTap(event);
     };
     el.addEventListener('pointerup', release, { signal });
     el.addEventListener('pointercancel', release, { signal });
@@ -243,30 +285,22 @@ export default class LiquidCarouselScene {
     const dt = Math.min((time - this.lastTime) / 1000, 0.05);
     this.lastTime = time;
 
-    // Ressort à amortissement critique (solution exacte, stable à tout framerate).
     let omega = SPRING;
     if (this.drag) omega = SPRING_DRAG;
     else if (this.wheel) omega = SPRING_WHEEL;
-    const offset = this.position - this.target;
-    const k = this.velocity + omega * offset;
-    const decay = Math.exp(-omega * dt);
-    const next = this.target + (offset + k * dt) * decay;
-    this.velocity = (this.velocity - omega * k * dt) * decay;
+    const [next, velocity] = spring(this.position, this.velocity, this.target, omega, dt);
+    this.velocity = velocity;
 
     if (Math.abs(next - this.position) > 1e-6) this.dirty = true;
     this.position = next;
-    this.#render();
+    this.update(dt);
+    this.render();
   }
 
-  #render() {
+  render() {
     if (!this.dirty || !this.height) return;
     this.dirty = false;
-    const count = this.cards.length;
-    this.cards.forEach((card, i) => {
-      const slot = mod(i - this.position + count / 2, count) - count / 2;
-      card.position.y = -slot * this.height * PITCH;
-      card.visible = Math.abs(slot) < 2 && this.textures[i % this.textures.length].ready;
-    });
+    this.placeCards();
     this.renderer.setRenderTarget(this.renderTarget);
     this.renderer.render(this.scene, this.camera);
     this.renderer.setRenderTarget(null);

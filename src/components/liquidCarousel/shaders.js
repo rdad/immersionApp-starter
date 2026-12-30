@@ -45,6 +45,7 @@ uniform float uZone;       // hauteur de la lentille (fraction de la demi-hauteu
 uniform float uStrength;   // étirement vertical
 uniform float uFlare;      // évasement horizontal
 uniform float uDispersion; // écart entre rouge et bleu
+uniform vec2 uAmount;      // intensité du verre : bas, haut
 varying vec2 vUv;
 
 float hash(vec2 p) {
@@ -60,12 +61,14 @@ void main() {
   vec2 p = vUv * 2.0 - 1.0;
   float e = clamp((abs(p.y) - 1.0 + uZone) / uZone, 0.0, 1.0);
 
-  if (e <= 0.0) {
+  float amount = p.y < 0.0 ? uAmount.x : uAmount.y;
+
+  if (e <= 0.0 || amount < 0.001) {
     gl_FragColor = vec4(texture2D(uScene, vUv).rgb, 1.0);
     return;
   }
 
-  float lens = 1.0 - sqrt(1.0 - e * e);
+  float lens = amount * (1.0 - sqrt(1.0 - e * e));
   float jitter = hash(gl_FragCoord.xy);
   vec3 sum = vec3(0.0);
   vec3 total = vec3(0.0);
