@@ -4,7 +4,6 @@ import { cardFragment, cardVertex, glassFragment, glassVertex } from './shaders'
 // Proportions relevées sur la vidéo de référence, relatives à la hauteur.
 const CARD_HEIGHT = 0.355;
 export const PITCH = 0.402;
-const SPRING = 4.5; // recentrage
 const SPRING_WHEEL = 14; // suit la molette en lissant les crans
 const SPRING_DRAG = 24; // colle au doigt
 const WHEEL_END = 140; // ms sans événement : le scroll est relâché
@@ -19,15 +18,29 @@ const DEFAULTS = {
   strength: 0.38,
   flare: 0.24,
   dispersion: 0.8,
+  snap: 4.5, // vitesse du recentrage
+  damping: 1, // amortissement du recentrage, < 1 pour un léger rebond
 };
 
 const TAP_DISTANCE = 6; // px : en deçà, un appui est un clic
 
 const mod = (a, n) => ((a % n) + n) % n;
 
-/** Ressort à amortissement critique (solution exacte, stable à tout framerate). */
-export function spring(value, velocity, target, omega, dt) {
+/** Ressort amorti (solution exacte, stable à tout framerate). `damping` <= 1. */
+export function spring(value, velocity, target, omega, dt, damping = 1) {
   const offset = value - target;
+  if (damping < 1) {
+    const wave = omega * Math.sqrt(1 - damping * damping);
+    const drop = omega * damping;
+    const b = (velocity + drop * offset) / wave;
+    const fade = Math.exp(-drop * dt);
+    const cos = Math.cos(wave * dt);
+    const sin = Math.sin(wave * dt);
+    return [
+      target + fade * (offset * cos + b * sin),
+      fade * ((b * wave - drop * offset) * cos - (offset * wave + drop * b) * sin),
+    ];
+  }
   const k = velocity + omega * offset;
   const decay = Math.exp(-omega * dt);
   return [target + (offset + k * dt) * decay, (velocity - omega * k * dt) * decay];
@@ -105,6 +118,8 @@ export default class LiquidCarouselScene {
   // Points d'extension, sans effet ici.
   layout() {}
   onTap() {}
+  onLockedDrag() {}
+  onLockedRelease() {}
   update() {}
 
   /** Position d'une carte par rapport au centre, en nombre de cartes. */
@@ -238,7 +253,7 @@ export default class LiquidCarouselScene {
         this.wheel = null;
         this.target = this.position;
       }
-      this.drag = { id: event.pointerId, tap: true, x: event.clientX, y: event.clientY, from: this.position, speed: 0, time: event.timeStamp, last: event.clientY };
+      this.drag = { id: event.pointerId, tap: true, locked: this.locked, x: event.clientX, y: event.clientY, from: this.position, speed: 0, time: event.timeStamp, last: event.clientY };
       el.setPointerCapture(event.pointerId);
     }, { signal });
 
@@ -246,12 +261,15 @@ export default class LiquidCarouselScene {
       const { drag } = this;
       if (drag?.id !== event.pointerId) return;
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > TAP_DISTANCE) drag.tap = false;
-      if (this.locked) return;
       const pitch = this.height * PITCH;
       const dt = Math.max(event.timeStamp - drag.time, 1);
       drag.speed = (drag.last - event.clientY) / pitch / dt;
       drag.time = event.timeStamp;
       drag.last = event.clientY;
+      if (drag.locked) {
+        if (!drag.tap) this.onLockedDrag(event.clientY - drag.y);
+        return;
+      }
       this.target = drag.from + (drag.y - event.clientY) / pitch;
     }, { signal });
 
@@ -259,8 +277,12 @@ export default class LiquidCarouselScene {
       const { drag } = this;
       if (drag?.id !== event.pointerId) return;
       this.drag = null;
-      if (!this.locked) {
-        const flick = event.timeStamp - drag.time < 80 ? drag.speed * 180 : 0;
+      const speed = event.timeStamp - drag.time < 80 ? drag.speed : 0;
+      if (drag.locked) {
+        // Vitesse en px/s, positive vers le bas.
+        this.onLockedRelease(-speed * this.height * PITCH * 1000, event.type === 'pointercancel');
+      } else {
+        const flick = speed * 180;
         this.target = Math.round(this.target + THREE.MathUtils.clamp(flick, -1, 1));
       }
       if (drag.tap && event.type === 'pointerup') this.onTap(event);
@@ -285,10 +307,11 @@ export default class LiquidCarouselScene {
     const dt = Math.min((time - this.lastTime) / 1000, 0.05);
     this.lastTime = time;
 
-    let omega = SPRING;
+    const { snap, damping } = this.options;
+    let omega = snap;
     if (this.drag) omega = SPRING_DRAG;
     else if (this.wheel) omega = SPRING_WHEEL;
-    const [next, velocity] = spring(this.position, this.velocity, this.target, omega, dt);
+    const [next, velocity] = spring(this.position, this.velocity, this.target, omega, dt, omega === snap ? damping : 1);
     this.velocity = velocity;
 
     if (Math.abs(next - this.position) > 1e-6) this.dirty = true;

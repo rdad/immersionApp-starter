@@ -3,8 +3,11 @@ import LiquidCarouselScene, { PITCH, spring } from './LiquidCarouselScene';
 import drawInfo, { measureInfo, TEXT_FONT, TITLE_FONT } from './drawInfo';
 import { cardVertex } from './shaders';
 
-const SPRING_OPEN = 5.5;
-const REVEAL_AT = 0.3; // ouverture à partir de laquelle les infos montent
+const SPRING_OPEN = 15;
+const DAMPING = 0.8; // léger rebond à l'arrivée
+const REVEAL_AT = 0.2; // ouverture à partir de laquelle les infos montent
+const SWIPE_CLOSE = 0.3; // part du trajet à partir de laquelle le swipe ferme
+const SWIPE_SPEED = 450; // px/s : un geste vif ferme quelle que soit la distance
 const FOOTER = 72; // px réservés au bouton de fermeture
 
 const infoFragment = /* glsl */ `
@@ -14,21 +17,24 @@ void main() {
   gl_FragColor = texture2D(uMap, vUv);
 }`;
 
+const INFO_TRAVEL = 0.75; // course des infos, en hauteur d'écran
+
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 
 /**
  * Version 2 : un clic place la pochette en haut de l'écran et fait monter ses
- * infos à travers le verre.
+ * infos à travers le verre. Un clic ou un swipe vers le bas la referme.
  * `items` : [{ src, title, subtitle, text, accent, rows: [[libellé, valeur]],
  *   tracks: [{ title, artist, duration }] }]
  */
 export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
   constructor(container, items, options, onSelect = () => {}) {
-    super(container, items.map(({ src }) => src), options);
+    super(container, items.map(({ src }) => src), { snap: 12, damping: DAMPING, ...options });
     this.items = items;
     this.onSelect = onSelect;
     this.selected = null; // index de carte, conservé pendant la fermeture
     this.pending = null;
+    this.swipe = null; // ouverture au début du swipe
     this.open = { value: 0, velocity: 0, target: 0 };
     this.reveal = { value: 0, velocity: 0, target: 0 };
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -85,6 +91,7 @@ export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
   close() {
     if (!this.locked) return;
     this.locked = false;
+    this.swipe = null;
     this.open.target = 0;
     this.container.style.cursor = '';
     this.onSelect(null);
@@ -103,6 +110,30 @@ export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
     }
     const index = this.#cardAt(event);
     if (index !== null) this.select(index);
+  }
+
+  // La pochette et les infos suivent le doigt vers le bas.
+  onLockedDrag(distance) {
+    if (!this.locked) return;
+    const { open, reveal } = this;
+    this.swipe ??= { open: open.value, reveal: reveal.value };
+    const moved = Math.max(0, distance);
+    open.value = Math.max(0, this.swipe.open - moved / this.detail.y);
+    reveal.value = Math.max(0, this.swipe.reveal - moved / (this.height * INFO_TRAVEL));
+    open.velocity = 0;
+    reveal.velocity = 0;
+    this.dirty = true;
+  }
+
+  onLockedRelease(speed, cancelled) {
+    if (!this.swipe) return;
+    const progress = this.swipe.open - this.open.value;
+    this.swipe = null;
+    this.open.velocity = -speed / this.detail.y;
+    this.reveal.velocity = -speed / (this.height * INFO_TRAVEL);
+    const flicked = speed > SWIPE_SPEED;
+    const pulledBack = speed < -SWIPE_SPEED;
+    if (!cancelled && !pulledBack && progress > 0 && (flicked || progress > SWIPE_CLOSE)) this.close();
   }
 
   layout() {
@@ -190,7 +221,7 @@ export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
     if (state.value === state.target) return;
     let [value, velocity] = this.reducedMotion.matches
       ? [state.target, 0]
-      : spring(state.value, state.velocity, state.target, SPRING_OPEN, dt);
+      : spring(state.value, state.velocity, state.target, SPRING_OPEN, dt, DAMPING);
     if (Math.abs(value - state.target) < 2e-4 && Math.abs(velocity) < 2e-3) {
       [value, velocity] = [state.target, 0];
     }
@@ -200,6 +231,7 @@ export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
 
   update(dt) {
     const { open, reveal } = this;
+    if (this.swipe) return; // le doigt commande
     this.#animate(open, dt);
     reveal.target = open.target && open.value > REVEAL_AT ? 1 : 0;
     this.#animate(reveal, dt);
@@ -250,6 +282,6 @@ export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
     this.setCardSize(card, size * this.options.ratio, size);
 
     const settled = height / 2 - detail.infoTop - detail.infoHeight / 2;
-    this.info.position.y = lerp(settled - height * 0.75, settled, reveal);
+    this.info.position.y = lerp(settled - height * INFO_TRAVEL, settled, reveal);
   }
 }
