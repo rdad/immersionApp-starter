@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import LiquidCarouselScene, { PITCH, spring } from './LiquidCarouselScene';
-import drawInfo, { TEXT_FONT, TITLE_FONT } from './drawInfo';
+import drawInfo, { measureInfo, TEXT_FONT, TITLE_FONT } from './drawInfo';
 import { cardVertex } from './shaders';
 
 const SPRING_OPEN = 5.5;
@@ -19,7 +19,8 @@ const { clamp, lerp, smoothstep } = THREE.MathUtils;
 /**
  * Version 2 : un clic place la pochette en haut de l'écran et fait monter ses
  * infos à travers le verre.
- * `items` : [{ src, title, subtitle, text, rows: [[libellé, valeur]], accent }]
+ * `items` : [{ src, title, subtitle, text, accent, rows: [[libellé, valeur]],
+ *   tracks: [{ title, artist, duration }] }]
  */
 export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
   constructor(container, items, options, onSelect = () => {}) {
@@ -106,33 +107,53 @@ export default class LiquidCarouselDetailScene extends LiquidCarouselScene {
 
   layout() {
     if (!this.items) return; // appelé une première fois par le constructeur parent
+    this.#measureDetail();
+    this.#drawInfo();
+  }
+
+  // Place de la pochette ouverte et de ses infos. Quand le contenu est long,
+  // la pochette rétrécit avant le texte, pour qu'il reste lisible.
+  #measureDetail(item) {
     const { width, height } = this;
     const style = getComputedStyle(this.container);
     const safeTop = parseFloat(style.getPropertyValue('--safe-top')) || 0;
     const safeBottom = parseFloat(style.getPropertyValue('--safe-bottom')) || 0;
     const { ratio } = this.options;
-
+    const split = width >= 640 && height < 520;
     const top = safeTop + clamp(height * 0.04, 12, 40);
-    const size = Math.min(height * 0.46, (width - 32) / ratio);
     const gap = clamp(height * 0.03, 10, 28);
-    const infoTop = Math.round(top + size + gap);
-    this.detail = {
-      size,
-      y: height / 2 - top - size / 2,
-      infoTop,
-      infoHeight: Math.max(1, Math.floor(height - infoTop - safeBottom - FOOTER)),
+    const smallest = height * 0.24;
+
+    const fit = (size) => {
+      const infoTop = Math.round(top + size + gap);
       // Aligné sur la pochette, sauf si elle est trop étroite pour du texte.
-      column: size * ratio >= 300 ? size * ratio : Math.min(width - 48, 420),
+      const narrow = Math.min(width - 32, 420);
+      let column = size * ratio >= 300 ? size * ratio : narrow;
+      if (split) column = Math.min(width - 48, 760);
+      return {
+        size,
+        split,
+        column,
+        infoTop,
+        y: height / 2 - top - size / 2,
+        infoHeight: Math.max(1, Math.floor(height - infoTop - safeBottom - FOOTER)),
+      };
     };
-    this.#drawInfo();
+
+    this.detail = fit(Math.min(height * 0.46, (width - 32) / ratio));
+    while (item && this.detail.size > smallest
+      && measureInfo(this.infoCanvas, item, this.detail.column, split) > this.detail.infoHeight) {
+      this.detail = fit(Math.max(smallest, this.detail.size - 8));
+    }
   }
 
   #drawInfo() {
     if (this.selected === null) return;
-    const { infoHeight: height, column } = this.detail;
     const item = this.items[this.selected % this.items.length];
+    this.#measureDetail(item);
+    const { infoHeight: height, column, split } = this.detail;
     drawInfo(this.infoCanvas, item, {
-      width: this.width, height, column, ratio: this.renderer.getPixelRatio(),
+      width: this.width, height, column, split, ratio: this.renderer.getPixelRatio(),
     });
     // La taille peut changer : une texture neuve évite une mise à jour partielle.
     const uniform = this.infoMaterial.uniforms.uMap;

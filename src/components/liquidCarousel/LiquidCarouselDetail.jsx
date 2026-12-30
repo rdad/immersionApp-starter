@@ -48,6 +48,13 @@ function LiquidCarouselDetail({ items, options, label = 'Carrousel' }) {
             <h2>{item.title}</h2>
             {item.subtitle && <p>{item.subtitle}</p>}
             {item.text && <p>{item.text}</p>}
+            {item.tracks && (
+              <ol>
+                {item.tracks.map(({ title, artist, duration }) => (
+                  <li key={title}>{[title, artist, duration].filter(Boolean).join(', ')}</li>
+                ))}
+              </ol>
+            )}
             <dl>
               {item.rows?.map(([name, value]) => (
                 <div key={name}><dt>{name}</dt><dd>{value}</dd></div>

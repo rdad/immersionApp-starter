@@ -33,14 +33,26 @@ function wave(ctx, x, y, width, u, color) {
 }
 
 // Mesure (paint = false) ou dessine le bloc à l'échelle `u`, renvoie sa hauteur.
-function block(ctx, item, x, width, u, paint) {
-  const { title, subtitle, text, rows = [], accent = INK } = item;
+// `split` : morceaux dans une seconde colonne (écrans larges et bas).
+function block(ctx, item, x, column, u, split, paint) {
+  const { title, subtitle, text, tracks = [], rows = [], accent = INK } = item;
+  const twoColumns = split && tracks.length > 0;
+  const gutter = 40;
+  const width = twoColumns ? (column - gutter) / 2 : column;
   let y = 0;
   ctx.textBaseline = 'alphabetic';
 
-  const lines = (value, font, size, leading, color) => {
+  const put = (value, left, size, weight, align = 'left', maxWidth = undefined) => {
+    ctx.font = `${weight} ${size * u}px ${TEXT_FONT}, sans-serif`;
+    ctx.fillStyle = INK;
+    ctx.textAlign = align;
+    ctx.fillText(value, left, y - 7 * u, maxWidth);
+    return ctx.measureText(value).width;
+  };
+
+  const lines = (value, font, size, leading) => {
     ctx.font = `${font[0]} ${size * u}px ${font[1]}, sans-serif`;
-    ctx.fillStyle = color;
+    ctx.fillStyle = INK;
     ctx.textAlign = 'left';
     wrap(ctx, value, width).forEach((line) => {
       y += leading * u;
@@ -48,41 +60,61 @@ function block(ctx, item, x, width, u, paint) {
     });
   };
 
-  lines(title.toUpperCase(), [400, TITLE_FONT], 58, 54, INK);
+  const drawTracks = (left) => tracks.forEach((track, i) => {
+    y += 30 * u;
+    if (!paint) return;
+    const indent = left + 22 * u;
+    const time = track.duration ? put(track.duration, left + width, 16, 400, 'right') : 0;
+    put(String(i + 1), left, 16, 400);
+    const name = put(track.title, indent, 16, 500);
+    const room = left + width - time - (indent + name) - 20 * u;
+    if (track.artist && room > 0) put(track.artist, indent + name + 10 * u, 14, 400, 'left', room);
+  });
+
+  lines(title.toUpperCase(), [400, TITLE_FONT], 58, 54);
   if (subtitle) {
     y += 6 * u;
-    lines(subtitle, [500, TEXT_FONT], 19, 26, INK);
+    lines(subtitle, [500, TEXT_FONT], 19, 26);
   }
   y += 24 * u;
   if (paint) wave(ctx, x, y, width, u, accent);
   y += 14 * u;
   if (text) {
     y += 6 * u;
-    lines(text, [400, TEXT_FONT], 16, 24, INK);
+    lines(text, [400, TEXT_FONT], 16, 24);
     y += 4 * u;
+  }
+  if (tracks.length && !twoColumns) {
+    drawTracks(x);
+    y += 14 * u;
   }
   rows.forEach(([label, value]) => {
     y += 30 * u;
     if (!paint) return;
-    ctx.fillStyle = INK;
-    ctx.font = `400 ${16 * u}px ${TEXT_FONT}, sans-serif`;
-    ctx.textAlign = 'left';
-    ctx.fillText(label, x, y - 7 * u);
-    ctx.font = `500 ${16 * u}px ${TEXT_FONT}, sans-serif`;
-    ctx.textAlign = 'right';
-    ctx.fillText(value, x + width, y - 7 * u);
+    put(label, x, 16, 400);
+    put(value, x + width, 16, 500, 'right');
   });
-  return y + 6 * u;
+  const left = y;
+  if (twoColumns) {
+    y = 8 * u;
+    drawTracks(x + width + gutter);
+  }
+  return Math.max(left, y) + 6 * u;
+}
+
+/** Hauteur des infos à taille normale. */
+export function measureInfo(canvas, item, column, split) {
+  return block(canvas.getContext('2d'), item, 0, column, 1, split, false);
 }
 
 /** Dessine les infos d'une pochette, réduites si besoin pour tenir en hauteur. */
-export default function drawInfo(canvas, item, { width, height, column, ratio }) {
+export default function drawInfo(canvas, item, { width, height, column, split, ratio }) {
   canvas.width = Math.round(width * ratio);
   canvas.height = Math.round(height * ratio);
   const ctx = canvas.getContext('2d');
   ctx.scale(ratio, ratio);
   const x = (width - column) / 2;
   let u = 1;
-  while (u > 0.4 && block(ctx, item, x, column, u, false) > height) u -= 0.04;
-  block(ctx, item, x, column, u, true);
+  while (u > 0.4 && block(ctx, item, x, column, u, split, false) > height) u -= 0.02;
+  block(ctx, item, x, column, u, split, true);
 }
