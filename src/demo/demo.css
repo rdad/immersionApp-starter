@@ -1,7 +1,7 @@
 html,
 body {
   margin: 0;
-  background: #fefdff;
+  background: #e9e5f3;
 }
 
 .stage {
@@ -22,3 +22,8 @@ body {
 .bottom { bottom: calc(16px + env(safe-area-inset-bottom)); }
 .left { left: 16px; }
 .right { right: 16px; }
+
+/* En portrait, les cartes occupent presque toute la largeur. */
+@media (max-aspect-ratio: 1/1) {
+  .corner { display: none; }
+}

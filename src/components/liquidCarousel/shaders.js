@@ -5,11 +5,12 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 
-// Image "cover" découpée en gélule par une distance signée (bords toujours nets).
+// Image "cover" à coins arrondis, découpée par une distance signée (bords toujours nets).
 export const cardFragment = /* glsl */ `
 uniform sampler2D uMap;
 uniform vec2 uSize;        // taille de la carte, en pixels
 uniform float uMapAspect;
+uniform float uRadius;     // fraction du petit côté, 0.5 = gélule
 varying vec2 vUv;
 
 void main() {
@@ -20,7 +21,7 @@ void main() {
   vec3 color = texture2D(uMap, (vUv - 0.5) * cover + 0.5).rgb;
 
   vec2 p = abs((vUv - 0.5) * uSize);
-  float r = min(uSize.x, uSize.y) * 0.5;
+  float r = min(uSize.x, uSize.y) * uRadius;
   float d = length(max(p - (uSize * 0.5 - r), 0.0)) - r;
   gl_FragColor = vec4(color, clamp(0.5 - d, 0.0, 1.0));
 }`;

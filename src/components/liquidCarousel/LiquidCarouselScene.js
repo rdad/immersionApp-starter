@@ -3,7 +3,6 @@ import { cardFragment, cardVertex, glassFragment, glassVertex } from './shaders'
 
 // Proportions relevées sur la vidéo de référence, relatives à la hauteur.
 const CARD_HEIGHT = 0.355;
-const CARD_RATIO = 0.745;
 const PITCH = 0.402;
 const SPRING = 4.5; // recentrage
 const SPRING_WHEEL = 14; // suit la molette en lissant les crans
@@ -14,6 +13,8 @@ const MIN_SLOTS = 5;
 
 const DEFAULTS = {
   background: '#fefdff',
+  ratio: 1, // largeur / hauteur d'une carte
+  radius: 0.1, // fraction du petit côté, 0.5 = gélule
   zone: 0.42,
   strength: 0.38,
   flare: 0.24,
@@ -105,16 +106,18 @@ export default class LiquidCarouselScene {
   }
 
   #loadTexture(source) {
-    const entry = { texture: null, aspect: { value: 1 } };
+    const entry = { texture: null, aspect: { value: 1 }, ready: false };
     if (typeof source === 'string') {
       entry.texture = new THREE.TextureLoader().load(source, ({ image }) => {
         if (this.disposed) return;
         entry.aspect.value = image.width / image.height;
+        entry.ready = true;
         this.dirty = true;
       });
     } else {
       entry.texture = new THREE.CanvasTexture(source);
       entry.aspect.value = source.width / source.height;
+      entry.ready = true;
     }
     entry.texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     return entry;
@@ -134,6 +137,7 @@ export default class LiquidCarouselScene {
         uniforms: {
           uMap: { value: texture },
           uMapAspect: aspect,
+          uRadius: { value: this.options.radius },
           uSize: { value: new THREE.Vector2(1, 1) },
         },
       });
@@ -156,8 +160,9 @@ export default class LiquidCarouselScene {
     });
     this.camera.updateProjectionMatrix();
 
-    const cardHeight = height * CARD_HEIGHT;
-    const cardWidth = Math.min(cardHeight * CARD_RATIO, width * 0.7);
+    const { ratio: cardRatio } = this.options;
+    const cardHeight = Math.min(height * CARD_HEIGHT, (width * 0.8) / cardRatio);
+    const cardWidth = cardHeight * cardRatio;
     const ratio = this.renderer.getPixelRatio();
     this.cards.forEach((card) => {
       card.scale.set(cardWidth, cardHeight, 1);
@@ -260,7 +265,7 @@ export default class LiquidCarouselScene {
     this.cards.forEach((card, i) => {
       const slot = mod(i - this.position + count / 2, count) - count / 2;
       card.position.y = -slot * this.height * PITCH;
-      card.visible = Math.abs(slot) < 2;
+      card.visible = Math.abs(slot) < 2 && this.textures[i % this.textures.length].ready;
     });
     this.renderer.setRenderTarget(this.renderTarget);
     this.renderer.render(this.scene, this.camera);
